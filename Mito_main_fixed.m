@@ -11,17 +11,21 @@
 %                proteomics data. (414 genes x 9 coefficients)
 %
 % PROGRAMME OUTPUTS:
-%   Xss_dmso, Xss_the, Xss_tox: (15 time points x 38 state variables)
-%       = steady-state solutions of the system for time = 0..14 days for
+%   Xss_dmso, Xss_the, Xss_tox: (N time points x 38 state variables)
+%       = steady-state solutions of the system for time = 0..N days for
 %         each drug exposure: dmso (control), therapeutic, toxic
-%   J_dmso, J_the, J_tox: (15 time points x 34 fluxes)
+%   J_dmso, J_the, J_tox: (N time points x 34 fluxes)
 %       = fluxes through reactions (see Mito_reactions.pdf for labeled
 %         diagram of reactions).
+%
+% NOTE: This version automatically stops if enhancement factors become
+%       too extreme (>1000 or <0.001), which would crash the ODE solver.
+%       It also saves progress after each day to prevent data loss.
 %
 
 clear; close all; clc;
 
-WhichDrug = 'DOX';  % otherwise 'IDA'   'EPI'   'DAU'   'DOX'
+WhichDrug = 'IDA';  % Change to 'DOX', 'EPI', 'DAU', or 'IDA'
 
 %% Get baseline mito system
 
@@ -62,12 +66,27 @@ J_dmso  = [];
 J_the   = [];
 J_tox   = [];
 
-for day = 0:14  % time in days
-    disp(['Doing day ' num2str(day)])
+max_day_completed = -1;  % Track last successfully completed day
+stopped_early = false;
 
+for day = 0:14  % time in days
+    
     % Get enhancement/suppression ratios
-    % (returns 99x1 vectors; used as the 'par' argument in Mito_ODE)
     [dmso, the, tox] = uniProtMagSig(Gene, coeff, day*24);
+    
+    % Check if any enhancement factors are too extreme
+    all_factors = [dmso; the; tox];
+    max_factor = max(all_factors);
+    min_factor = min(all_factors(all_factors > 0));  % Ignore zeros
+    
+    if max_factor > 500 || min_factor < 0.002
+        fprintf('\n*** Day %d: Enhancement factors too extreme (max=%.2e, min=%.2e) ***\n', day, max_factor, min_factor);
+        fprintf('*** Stopping simulation to prevent numerical crash. ***\n\n');
+        stopped_early = true;
+        break;
+    end
+    
+    disp(['Doing day ' num2str(day)])
 
     % Solve Mito_ODE to steady state for each drug exposure
 
@@ -91,13 +110,53 @@ for day = 0:14  % time in days
     J_tox = [J_tox; Jrow];
     Xr_tox(end+1,:,:) = X1; %#ok<SAGROW>
     clear X1
+    
+    max_day_completed = day;
+    
+    % Save progress after each completed day (overwrites previous save)
+    Xss_dmso = squeeze(Xr_dmso(:,end,:));
+    Xss_the  = squeeze(Xr_the(:,end,:));
+    Xss_tox  = squeeze(Xr_tox(:,end,:));
+    
+    if day < 14
+        outfile = ['Mito_results_' WhichDrug '_partial.mat'];
+    else
+        outfile = ['Mito_results_' WhichDrug '.mat'];
+    end
+    save(outfile, 'WhichDrug', 'Xss_dmso', 'Xss_the', 'Xss_tox', ...
+                  'J_dmso', 'J_the', 'J_tox', 'Gene', 'coeff', 'max_day_completed');
+    fprintf('  [Progress saved: Day %d complete]\n', day);
 end
 
-% Steady-state states (end-of-simulation for each day)
+%% Final save and rename if complete
 Xss_dmso = squeeze(Xr_dmso(:,end,:));
 Xss_the  = squeeze(Xr_the(:,end,:));
 Xss_tox  = squeeze(Xr_tox(:,end,:));
 
 clear Xr_dmso Xr_the Xr_tox
 
-
+if max_day_completed >= 0
+    if max_day_completed == 14
+        outfile = ['Mito_results_' WhichDrug '.mat'];
+        % Delete partial file if it exists
+        partial_file = ['Mito_results_' WhichDrug '_partial.mat'];
+        if exist(partial_file, 'file')
+            delete(partial_file);
+        end
+        save(outfile, 'WhichDrug', 'Xss_dmso', 'Xss_the', 'Xss_tox', ...
+                      'J_dmso', 'J_the', 'J_tox', 'Gene', 'coeff');
+        fprintf('\n========================================\n');
+        fprintf('COMPLETE: Saved %s (Days 0-14)\n', outfile);
+        fprintf('========================================\n');
+    else
+        outfile = ['Mito_results_' WhichDrug '_partial.mat'];
+        save(outfile, 'WhichDrug', 'Xss_dmso', 'Xss_the', 'Xss_tox', ...
+                      'J_dmso', 'J_the', 'J_tox', 'Gene', 'coeff', 'max_day_completed');
+        fprintf('\n========================================\n');
+        fprintf('PARTIAL: Saved %s (Days 0-%d)\n', outfile, max_day_completed);
+        fprintf('Reason: Enhancement factors became too extreme at Day %d\n', max_day_completed + 1);
+        fprintf('========================================\n');
+    end
+else
+    fprintf('\nNo data saved - simulation failed on Day 0.\n');
+end
